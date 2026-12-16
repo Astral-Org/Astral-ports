@@ -84,3 +84,13 @@ If you enjoy using **DayzMC**, consider giving the repository a star to support 
 ## License
 
 Distributed under the **GNU General Public License v3.0**. See [`LICENSE`](https://github.com/Astral-Org/DayzMC/blob/main/LICENSE) information.
+
+---
+
+## Android port (Astral-droid)
+
+A native Jetpack Compose / Material 3 port of this launcher lives in
+[`android/`](android/README.md): same startup routing, same `dayz-mc` data
+formats, same Microsoft device-code auth chain, M3 dark palette ported 1:1.
+Build it with `./gradlew :app:assembleDebug` (or open `android/` in Android
+Studio).
