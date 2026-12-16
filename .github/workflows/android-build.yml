@@ -20,12 +20,20 @@ jobs:
     name: Build debug APK
     runs-on: ubuntu-latest
     steps:
-      # Check out the PR head branch directly. This repo's git server
-      # materializes refs/pull/*/merge lazily, so the default
-      # checkout-by-merge-SHA can fail with "couldn't find remote ref".
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.head_ref || github.ref }}
+      # This repo uses the SHA-256 object format, which actions/checkout
+      # cannot fetch into its default SHA-1-initialized repository
+      # ("mismatched algorithms: client sha1; server sha256"), nor its
+      # merge-SHA refspec ("couldn't find remote ref"). Do the checkout
+      # manually with a SHA-256-aware init instead.
+      - name: Check out (SHA-256 object format)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/Astral-Org/Astral-ports.git"
+          git fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "${CHECKOUT_REF}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ github.head_ref || github.ref }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
