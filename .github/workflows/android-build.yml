@@ -1,0 +1,65 @@
+# Builds the DayzMC Android port APK.
+# Triggers on changes under Android/ or this workflow file.
+
+name: android-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Android/**"
+      - ".github/workflows/android-build.yml"
+  pull_request:
+    paths:
+      - "Android/**"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      # This repo uses the SHA-256 object format, which actions/checkout
+      # cannot fetch into its default SHA-1-initialized repository
+      # ("mismatched algorithms: client sha1; server sha256"), nor its
+      # merge-SHA refspec ("couldn't find remote ref"). Do the checkout
+      # manually with a SHA-256-aware init instead.
+      - name: Check out (SHA-256 object format)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/Astral-Org/Astral-ports.git"
+          git fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "${CHECKOUT_REF}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ github.head_ref || github.ref }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        # ubuntu-latest ships the Android SDK preinstalled (ANDROID_HOME);
+        # android-actions/setup-android@v3 currently fails on its own
+        # cmdline-tools 16 download, so use the preinstalled sdkmanager.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle (with caching)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        working-directory: Android/DayzMC/android
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DayzMC-debug-apk
+          path: Android/DayzMC/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
