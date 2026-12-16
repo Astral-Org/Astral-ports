@@ -1,5 +1,7 @@
 # DayzMC for Android (Astral-droid port)
 
+[![android-build](https://github.com/Astral-Org/Astral-ports/actions/workflows/android-build.yml/badge.svg)](https://github.com/Astral-Org/Astral-ports/actions/workflows/android-build.yml)
+
 Android port of the [DayzMC](https://github.com/Astral-Org/DayzMC) launcher —
 a native **Jetpack Compose / Material 3** app in Kotlin that reproduces the
 desktop launcher's flows, theming and data formats.
@@ -56,6 +58,18 @@ dayz-mc/
 ```
 
 Files are byte-compatible with the desktop layout (`Docs/data/DATA_FOLDER.md`).
+
+## Downloads & CI
+
+Prebuilt APKs are attached to every [GitHub
+Release](https://github.com/Astral-Org/Astral-ports/releases) tagged
+`dayzmc-android-*` (debug builds — enable "install unknown apps" to sideload).
+
+Every push/PR touching `Android/**` runs the
+[`android-build`](../../actions/workflows/android-build.yml) workflow, which
+compiles the debug APK and publishes it as a workflow artifact
+(`DayzMC-debug-apk`). Releases are cut from `main`, so a release APK always
+matches a green `main` build.
 
 ## Building
 
