@@ -41,8 +41,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        # ubuntu-latest ships the Android SDK preinstalled (ANDROID_HOME);
+        # android-actions/setup-android@v3 currently fails on its own
+        # cmdline-tools 16 download, so use the preinstalled sdkmanager.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
 
       - name: Set up Gradle (with caching)
         uses: gradle/actions/setup-gradle@v4
