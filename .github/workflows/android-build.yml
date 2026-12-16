@@ -20,7 +20,12 @@ jobs:
     name: Build debug APK
     runs-on: ubuntu-latest
     steps:
+      # Check out the PR head branch directly. This repo's git server
+      # materializes refs/pull/*/merge lazily, so the default
+      # checkout-by-merge-SHA can fail with "couldn't find remote ref".
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
