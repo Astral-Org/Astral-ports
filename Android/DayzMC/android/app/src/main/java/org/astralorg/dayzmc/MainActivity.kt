@@ -3,7 +3,7 @@
 //! Startup routing (Docs/routing/STARTUP_FLOW.md):
 //!   LOGINSCREEN_SKIPPED="0" and no active session -> Login
 //!   else ENGINEPAGE_SELECTED="0"                  -> Engine Select
-//!   else                                          -> Main Dashboard
+//!   else                                          -> Java client (Home / Discover / Skins)
 
 package org.astralorg.dayzmc
 
@@ -20,7 +20,7 @@ import androidx.navigation.compose.rememberNavController
 import org.astralorg.dayzmc.data.Sessions
 import org.astralorg.dayzmc.data.ensureInitialized
 import org.astralorg.dayzmc.data.loadLauncherConf
-import org.astralorg.dayzmc.ui.dashboard.DashboardRoute
+import org.astralorg.dayzmc.ui.java.JavaClientRoute
 import org.astralorg.dayzmc.ui.engine.EngineSelectRoute
 import org.astralorg.dayzmc.ui.login.LoginRoute
 import org.astralorg.dayzmc.ui.theme.DayzTheme
@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity() {
         val startDestination = when {
             !conf.loginscreenSkipped && !hasSession -> "login"
             !conf.enginepageSelected -> "engine"
-            else -> "dashboard"
+            else -> "java"
         }
 
         setContent {
@@ -64,14 +64,21 @@ class MainActivity : ComponentActivity() {
                         composable("engine") {
                             EngineSelectRoute(
                                 onSelected = {
-                                    nav.navigate("dashboard") {
+                                    nav.navigate("java") {
                                         popUpTo("engine") { inclusive = true }
                                     }
                                 },
                             )
                         }
-                        composable("dashboard") {
-                            DashboardRoute()
+                        composable("java") {
+                            // Logout from the Java client returns to engine selection.
+                            JavaClientRoute(
+                                onBackToEngineSelect = {
+                                    nav.navigate("engine") {
+                                        popUpTo("java") { inclusive = true }
+                                    }
+                                },
+                            )
                         }
                     }
                 }

@@ -4,6 +4,10 @@
 //! State transition (Docs/routing/STARTUP_FLOW.md):
 //!   choose engine -> save to settings.json -> set ENGINEPAGE_SELECTED=1 ->
 //!   navigate to Main Dashboard.
+//!
+//! Layout: on phones (narrower than 600dp) the two engine cards stack vertically
+//! and grow with their content inside a scrollable column; wider screens keep
+//! the desktop side-by-side split view.
 
 package org.astralorg.dayzmc.ui.engine
 
@@ -15,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.outlined.Memory
@@ -27,8 +33,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,6 +56,8 @@ import org.astralorg.dayzmc.ui.theme.RustContainer
 @Composable
 fun EngineSelectRoute(onSelected: () -> Unit) {
     val ctx = LocalContext.current
+    val compact = LocalConfiguration.current.screenWidthDp < 600
+    var starting by remember { mutableStateOf(false) }
 
     fun choose(engine: String) {
         saveSettings(ctx, LauncherSettings(engine = engine))
@@ -53,121 +68,104 @@ fun EngineSelectRoute(onSelected: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                text = "DazyMC · Select Engine",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelLarge,
-                textAlign = TextAlign.Center,
+        Text(
+            text = "DayzMC · Select Engine",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = "Choose your runtime",
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.headlineMedium,
+            textAlign = TextAlign.Center,
+        )
+
+        // The Rust engine has no Android build yet, so its card is informative only.
+        val rust: @Composable (Modifier) -> Unit = { mod ->
+            EngineCard(
+                modifier = mod,
+                icon = Icons.Outlined.Memory,
+                iconTint = MaterialTheme.colorScheme.tertiary,
+                title = "Rust Engine",
+                body = "High-performance native Rust runtime. Instant startup, low memory footprint, Vulkan/wgpu rendering.",
+                buttonLabel = "Not available on Android yet",
+                containerColor = RustContainer,
+                contentColor = OnRustContainer,
+                enabled = false,
+                onClick = {},
             )
-            Text(
-                text = "Choose your runtime",
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.headlineMedium,
-                textAlign = TextAlign.Center,
+        }
+        val java: @Composable (Modifier) -> Unit = { mod ->
+            EngineCard(
+                modifier = mod,
+                icon = Icons.Filled.Coffee,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = "Java Engine",
+                body = "Official Minecraft: Java Edition runtime. Full compatibility with vanilla, Fabric, Forge, and mods.",
+                buttonLabel = if (starting) "Starting…" else "Choose Java",
+                containerColor = PrimaryContainer,
+                contentColor = OnPrimaryContainer,
+                enabled = !starting,
+                onClick = {
+                    starting = true
+                    choose("java")
+                },
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // -- Rust Engine card ------------------------------------------------
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(300.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
+        if (compact) {
+            rust(Modifier.fillMaxWidth().padding(top = 20.dp))
+            java(Modifier.fillMaxWidth().padding(top = 12.dp))
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Memory,
-                        contentDescription = "Rust Engine",
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Text(
-                        text = "Rust Engine",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        text = "High-performance native Rust runtime. Instant startup, low memory footprint, Vulkan/wgpu rendering.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = { choose("rust") },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RustContainer,
-                            contentColor = OnRustContainer,
-                        ),
-                    ) { Text("Choose Rust") }
-                }
+                rust(Modifier.weight(1f).height(300.dp))
+                java(Modifier.weight(1f).height(300.dp))
             }
+        }
+    }
+}
 
-            // -- Java Engine card ------------------------------------------------
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(300.dp),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
+@Composable
+private fun EngineCard(
+    modifier: Modifier,
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    body: String,
+    buttonLabel: String,
+    containerColor: Color,
+    contentColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, title, tint = iconTint, modifier = Modifier.size(36.dp))
+            Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
+            Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Button(
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = containerColor, contentColor = contentColor),
+                enabled = enabled,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Coffee,
-                        contentDescription = "Java Engine",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Text(
-                        text = "Java Engine",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        text = "Official Minecraft: Java Edition runtime. Full compatibility with vanilla, Fabric, Forge, and mods.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = { choose("java") },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryContainer,
-                            contentColor = OnPrimaryContainer,
-                        ),
-                    ) { Text("Choose Java") }
-                }
+                Text(buttonLabel)
             }
         }
     }
