@@ -1,5 +1,5 @@
 # Builds the DayzMC Android port APK.
-# Triggers on changes under Android/ or this workflow file.
+# Triggers on changes under Android/DayzMC/ or this workflow file.
 
 name: android-build
 
@@ -7,11 +7,11 @@ on:
   push:
     branches: [main]
     paths:
-      - "Android/**"
+      - "Android/DayzMC/**"
       - ".github/workflows/android-build.yml"
   pull_request:
     paths:
-      - "Android/**"
+      - "Android/DayzMC/**"
       - ".github/workflows/android-build.yml"
   workflow_dispatch:
 

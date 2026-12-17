@@ -1,0 +1,84 @@
+# Builds the Horizon (Meridian) Android port APK for arm64-v8a.
+#
+# Heavy job: compiles the Horizon workspace natively (host mod tools +
+# aarch64 game library). Triggers only on changes under Android/Horizon/ or
+# this workflow file. The build steps live in Android/Horizon/ci/build-apk.sh
+# (Linux port of the upstream packaging/android/Build-Apk.ps1).
+
+name: horizon-android-build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Android/Horizon/**"
+      - ".github/workflows/horizon-android-build.yml"
+  pull_request:
+    paths:
+      - "Android/Horizon/**"
+      - ".github/workflows/horizon-android-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Horizon debug APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # This repo uses the SHA-256 object format, which actions/checkout
+      # cannot fetch into its default SHA-1-initialized repository
+      # ("mismatched algorithms: client sha1; server sha256"), nor its
+      # merge-SHA refspec ("couldn't find remote ref"). Do the checkout
+      # manually with a SHA-256-aware init instead (same as android-build.yml).
+      - name: Check out (SHA-256 object format)
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/Astral-Org/Astral-ports.git"
+          git fetch --no-tags --prune --no-recurse-submodules --depth=1 origin "${CHECKOUT_REF}"
+          git checkout FETCH_HEAD
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ github.head_ref || github.ref }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust toolchain
+        # 1.99.1 mirrors upstream's tools/ci/rust-version (that directory is
+        # trimmed from this mirror); bump it here when re-vendoring upstream.
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          rustup target add aarch64-linux-android
+          rustc --version
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Install Android SDK packages
+        # ubuntu-latest ships the Android SDK preinstalled (ANDROID_HOME);
+        # use the preinstalled sdkmanager, same as android-build.yml.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" >/dev/null
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      # The workspace target dir for a full Horizon build is far larger than
+      # the runner's root disk can spare, so build on /mnt (large NVMe volume).
+      - name: Build APK (dev, profile fast)
+        run: |
+          Android/Horizon/ci/build-apk.sh fast
+          mkdir -p Android/Horizon/dist
+          cp /mnt/horizon-target/android/meridian-dev-arm64-v8a.apk Android/Horizon/dist/
+        env:
+          CARGO_TARGET_DIR: /mnt/horizon-target
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-debug-apk
+          path: Android/Horizon/dist/meridian-dev-arm64-v8a.apk
+          if-no-files-found: error
