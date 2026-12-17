@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material3.AlertDialog
@@ -245,7 +246,15 @@ private fun CustomInstanceDialog(state: JavaClientState, onPickIcon: () -> Unit)
 
                 Text("Game version", style = MaterialTheme.typography.labelLarge)
                 val shownVersion = state.gameVersion.ifBlank { state.catalog.versions.firstOrNull()?.id ?: JavaClientState.FALLBACK_GAME_VERSIONS[0] }
-                OutlinedButton(onClick = { state.versionPickerOpen = true; state.versionSearchQuery = "" }) { Text(shownVersion) }
+                // m3/5 port: proper outlined-select anatomy — value left-aligned
+                // taking the full width, chevron trailing.
+                OutlinedButton(
+                    onClick = { state.versionPickerOpen = true; state.versionSearchQuery = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(shownVersion, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Filled.ExpandMore, null)
+                }
 
                 state.status?.let { StatusLine(it, state.statusError) }
             }
@@ -288,10 +297,11 @@ private fun IconEditorDialog(state: JavaClientState) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     JavaClientState.ICON_BACKGROUNDS.forEachIndexed { i, hex ->
                         val selected = i == state.iconBgIdx % JavaClientState.ICON_BACKGROUNDS.size
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
+                    Box(
+                        modifier = Modifier
+                            // m3/5 port: 44dp like the desktop tiles (was 36dp).
+                            .size(44.dp)
+                            .clip(CircleShape)
                                 .background(Color(0xFF000000L or hex.toLong()))
                                 .border(
                                     width = if (selected) 3.dp else 0.dp,

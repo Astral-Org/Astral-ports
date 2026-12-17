@@ -128,7 +128,7 @@ fun DiscoverPage(state: JavaClientState) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(state.discoverHeading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "Browse projects fetched into launcher/html",
+                                "Browse mods and modpacks from Modrinth & CurseForge",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -139,7 +139,7 @@ fun DiscoverPage(state: JavaClientState) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(state.discoverHeading, style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            "Browse projects fetched into launcher/html",
+                            "Browse mods and modpacks from Modrinth & CurseForge",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -194,7 +194,13 @@ fun DiscoverPage(state: JavaClientState) {
                     Icon(Icons.Filled.GridView, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("View: ${state.discoverView}")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (loading) Icon(Icons.Filled.Sync, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    // m3/5 port: reserved spinner slot so the count label never
+                    // shifts when loading starts/stops.
+                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                        if (loading) {
+                            Icon(Icons.Filled.Sync, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
+                    }
                     Text(
                         text = if (kind != null) "$total projects" else "No feed yet",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
