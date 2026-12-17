@@ -202,7 +202,8 @@ private fun CustomInstanceDialog(state: JavaClientState, onPickIcon: () -> Unit)
                 )
 
                 // -- icon -------------------------------------------------------
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                // FlowRow: at 360dp the icon and three buttons don't fit one line.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val preview = InstanceConfig.newJava(
                         state.name.ifBlank { "My instance" },
                         state.loader.label, state.gameVersion.ifBlank { "1.21.1" }, state.channel.label, state.iconSeed,
@@ -211,10 +212,10 @@ private fun CustomInstanceDialog(state: JavaClientState, onPickIcon: () -> Unit)
                         iconSymbol = JavaClientState.ICON_SYMBOLS[state.iconSymbolIdx % JavaClientState.ICON_SYMBOLS.size],
                         iconImage = state.iconImage,
                     )
-                    InstanceIcon(preview, 48.dp)
-                    TextButton(onClick = { state.openIconEditor() }) { Text("Edit icon") }
-                    TextButton(onClick = { state.randomizeIcon() }) { Text("Randomize") }
-                    TextButton(onClick = onPickIcon) { Text("Pick a PNG file") }
+                    Box(Modifier.align(Alignment.CenterVertically)) { InstanceIcon(preview, 48.dp) }
+                    TextButton(modifier = Modifier.align(Alignment.CenterVertically), onClick = { state.openIconEditor() }) { Text("Edit icon") }
+                    TextButton(modifier = Modifier.align(Alignment.CenterVertically), onClick = { state.randomizeIcon() }) { Text("Randomize") }
+                    TextButton(modifier = Modifier.align(Alignment.CenterVertically), onClick = onPickIcon) { Text("Pick a PNG file") }
                 }
 
                 Text("Loader", style = MaterialTheme.typography.labelLarge)

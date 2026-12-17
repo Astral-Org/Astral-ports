@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 //! Port of desktop `client/java/mod.rs` `render_discover*`: the Modrinth /
 //! CurseForge catalog browser with source switch, category tabs, search, sort
 //! and install. All copy strings come from the Rust source.
@@ -10,7 +12,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -88,35 +94,38 @@ fun DiscoverPage(state: JavaClientState) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
+        // Keep the last card's Install button clear of the "Create instance" FAB.
+        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
     ) {
         item {
-            Column(Modifier.padding(horizontal = 20.dp).padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(state.discoverHeading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // On phones the source chips get their own row: sharing one row with
+            // the heading squeezed the text to a couple of characters per line.
+            BoxWithConstraints(Modifier.padding(horizontal = 20.dp).padding(top = 20.dp)) {
+                if (maxWidth >= 480.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(state.discoverHeading, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "Browse projects fetched into launcher/html",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        SourceChips(state, source)
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(state.discoverHeading, style = MaterialTheme.typography.headlineSmall)
                         Text(
                             "Browse projects fetched into launcher/html",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = source == CatalogSource.Modrinth,
-                            onClick = { state.discoverSource = CatalogSource.Modrinth },
-                            label = { Text("Modrinth") },
-                            leadingIcon = { Icon(Icons.Filled.Public, null, Modifier.size(16.dp)) },
-                        )
-                        FilterChip(
-                            selected = source == CatalogSource.CurseForge,
-                            onClick = { state.discoverSource = CatalogSource.CurseForge },
-                            label = { Text("CurseForge") },
-                            leadingIcon = { Icon(Icons.Filled.Whatshot, null, Modifier.size(16.dp)) },
-                        )
+                        SourceChips(state, source)
                     }
                 }
             }
@@ -152,21 +161,19 @@ fun DiscoverPage(state: JavaClientState) {
 
         item {
             val sortLabel = JavaClientState.SORT_LABELS[state.discoverSort.coerceIn(0, 3)]
-            Row(
+            // FlowRow so the controls wrap on narrow screens instead of clipping.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { state.discoverSort = (state.discoverSort + 1) % 4 }) {
-                        Icon(Icons.Filled.Sort, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sort by: $sortLabel")
-                    }
-                    TextButton(onClick = {
-                        val opts = JavaClientState.VIEW_OPTIONS
-                        state.discoverView = opts[(opts.indexOf(state.discoverView).coerceAtLeast(0) + 1) % opts.size]
-                    }) {
-                        Icon(Icons.Filled.GridView, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("View: ${state.discoverView}")
-                    }
+                TextButton(onClick = { state.discoverSort = (state.discoverSort + 1) % 4 }) {
+                    Icon(Icons.Filled.Sort, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Sort by: $sortLabel")
+                }
+                TextButton(onClick = {
+                    val opts = JavaClientState.VIEW_OPTIONS
+                    state.discoverView = opts[(opts.indexOf(state.discoverView).coerceAtLeast(0) + 1) % opts.size]
+                }) {
+                    Icon(Icons.Filled.GridView, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("View: ${state.discoverView}")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (loading) Icon(Icons.Filled.Sync, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
@@ -239,6 +246,24 @@ fun DiscoverPage(state: JavaClientState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SourceChips(state: JavaClientState, source: CatalogSource) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = source == CatalogSource.Modrinth,
+            onClick = { state.discoverSource = CatalogSource.Modrinth },
+            label = { Text("Modrinth") },
+            leadingIcon = { Icon(Icons.Filled.Public, null, Modifier.size(16.dp)) },
+        )
+        FilterChip(
+            selected = source == CatalogSource.CurseForge,
+            onClick = { state.discoverSource = CatalogSource.CurseForge },
+            label = { Text("CurseForge") },
+            leadingIcon = { Icon(Icons.Filled.Whatshot, null, Modifier.size(16.dp)) },
+        )
     }
 }
 
