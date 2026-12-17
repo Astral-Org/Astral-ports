@@ -66,15 +66,18 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" >/dev/null
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
 
-      # The workspace target dir for a full Horizon build is far larger than
-      # the runner's root disk can spare, so build on /mnt (large NVMe volume).
+      - name: Disk before build
+        run: df -h /
+
+      # Build with the default target dir (Android/Horizon/source/target) —
+      # /mnt is not writable on hosted runners (first run failed with
+      # "mkdir: Permission denied" on mkdir -p /mnt/horizon-target).
       - name: Build APK (dev, profile fast)
         run: |
           Android/Horizon/ci/build-apk.sh fast
           mkdir -p Android/Horizon/dist
-          cp /mnt/horizon-target/android/meridian-dev-arm64-v8a.apk Android/Horizon/dist/
-        env:
-          CARGO_TARGET_DIR: /mnt/horizon-target
+          cp Android/Horizon/source/target/android/meridian-dev-arm64-v8a.apk Android/Horizon/dist/
+          df -h /
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
