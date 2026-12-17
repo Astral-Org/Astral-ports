@@ -49,7 +49,6 @@ import org.astralorg.dayzmc.auth.fullAuthChain
 import org.astralorg.dayzmc.auth.requestDeviceCode
 import org.astralorg.dayzmc.data.Sessions
 import org.astralorg.dayzmc.data.setLoginscreenSkipped
-import java.util.UUID
 
 /** Authenticated callback: onboarding flag saved, continue to Engine Select. */
 private fun completeLogin(
@@ -66,7 +65,7 @@ private fun completeLogin(
 // Login root — internal navigation matches desktop LoginScreen enum
 // ---------------------------------------------------------------------------
 
-private enum class LoginScreen { Welcome, Microsoft, Offline }
+private enum class LoginScreen { Welcome, Microsoft }
 
 @Composable
 fun LoginRoute(onAuthed: () -> Unit) {
@@ -76,19 +75,12 @@ fun LoginRoute(onAuthed: () -> Unit) {
     when (screen) {
         LoginScreen.Welcome -> WelcomeScreen(
             onMicrosoft = { screen = LoginScreen.Microsoft },
-            onOffline = { screen = LoginScreen.Offline },
             onNotNow = {
                 setLoginscreenSkipped(ctx, true)
                 onAuthed()
             },
         )
         LoginScreen.Microsoft -> MicrosoftLoginScreen(
-            onBack = { screen = LoginScreen.Welcome },
-            onAuthed = { username, uuid ->
-                completeLogin(ctx, username, uuid, onAuthed)
-            },
-        )
-        LoginScreen.Offline -> OfflineLoginScreen(
             onBack = { screen = LoginScreen.Welcome },
             onAuthed = { username, uuid ->
                 completeLogin(ctx, username, uuid, onAuthed)
@@ -104,7 +96,6 @@ fun LoginRoute(onAuthed: () -> Unit) {
 @Composable
 private fun WelcomeScreen(
     onMicrosoft: () -> Unit,
-    onOffline: () -> Unit,
     onNotNow: () -> Unit,
 ) {
     LoginScaffold {
@@ -141,10 +132,9 @@ private fun WelcomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Sign in with Microsoft") }
 
-                OutlinedButton(
-                    onClick = onOffline,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Sign in with Offline Account") }
+                // Offline login moved to the Java client account dialog,
+                // visible only after a Microsoft account exists (desktop
+                // parity, commit 17.12.26/15).
 
                 TextButton(
                     onClick = onNotNow,
@@ -300,97 +290,6 @@ private fun MicrosoftLoginScreen(
 
             TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
                 Text("Not now")
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Offline login (ui/screens/login/offline.rs)
-// ---------------------------------------------------------------------------
-
-@Composable
-private fun OfflineLoginScreen(
-    onBack: () -> Unit,
-    onAuthed: (username: String, uuid: String) -> Unit,
-) {
-    val ctx = LocalContext.current
-    var username by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LoginScaffold {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(
-                text = "Account",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                text = "Offline Account",
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.headlineMedium,
-            )
-            Text(
-                text = "Enter a username to play offline. Multiplayer servers may not accept this account.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-
-            OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                label = { Text("Username") },
-                placeholder = { Text("Player") },
-                singleLine = true,
-            )
-
-            if (error != null) {
-                Text(
-                    text = error ?: "",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Button(
-                    onClick = {
-                        val name = username.trim()
-                        if (name.isEmpty()) {
-                            error = "Please enter a username."
-                        } else {
-                            error = null
-                            // Desktop offline.rs: random UUIDv4, empty tokens.
-                            val uuid = UUID.randomUUID().toString()
-                            AuthSessionStore.save(
-                                ctx,
-                                org.astralorg.dayzmc.auth.AuthSession(
-                                    mcAccessToken = "",
-                                    msRefreshToken = "",
-                                    username = name,
-                                    uuid = uuid,
-                                    expiresAt = 0,
-                                ),
-                            )
-                            Sessions.saveOfflineSession(ctx, name, uuid)
-                            onAuthed(name, uuid)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Play Offline") }
-
-                TextButton(
-                    onClick = onBack,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Back") }
             }
         }
     }

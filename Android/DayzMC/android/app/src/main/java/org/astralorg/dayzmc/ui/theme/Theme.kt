@@ -17,8 +17,10 @@ val SurfaceContainerHigh = Color(0xFF232B3A)
 val SurfaceContainerHighest = Color(0xFF2C3648)
 val SurfaceBright = Color(0xFF343F54)
 
-val Primary = Color(0xFFB4C5FF)
-val OnPrimary = Color(0xFF002A78)
+// Microsoft-style purple accents (Fluent / M365 periwinkle indigo),
+// matching desktop ui/screens/login/mod.rs (commit 17.12.26/14).
+val Primary = Color(0xFFCFC6FF)
+val OnPrimary = Color(0xFF2B1C7B)
 val PrimaryContainer = Color(0xFF28418F)
 val OnPrimaryContainer = Color(0xFFD9E2FF)
 

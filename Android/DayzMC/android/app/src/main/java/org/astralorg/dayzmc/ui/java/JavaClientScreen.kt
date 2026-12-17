@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checkroom
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +59,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,7 +83,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.astralorg.dayzmc.R
+import org.astralorg.dayzmc.auth.AuthSession
+import org.astralorg.dayzmc.auth.AuthSessionStore
 import org.astralorg.dayzmc.data.InstanceConfig
+import org.astralorg.dayzmc.data.Sessions
 import org.astralorg.dayzmc.ui.components.SectionLabel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,6 +96,10 @@ fun JavaClientRoute(onBackToEngineSelect: () -> Unit) {
     val scope = rememberCoroutineScope()
     val state = remember { JavaClientState(ctx, scope) }
     LaunchedEffect(Unit) { state.bootstrap() }
+
+    // Account dialog — the only place offline mode is offered, and only
+    // after a Microsoft account exists (desktop parity, 17.12.26/15).
+    var accountOpen by remember { mutableStateOf(false) }
 
     val destinations = listOf(
         Triple("Home", Icons.Filled.Home, "home"),
@@ -101,7 +111,12 @@ fun JavaClientRoute(onBackToEngineSelect: () -> Unit) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
-        topBar = { JavaTopBar(onBackToEngineSelect = onBackToEngineSelect) },
+        topBar = {
+            JavaTopBar(
+                onBackToEngineSelect = onBackToEngineSelect,
+                onOpenAccount = { accountOpen = true },
+            )
+        },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                 destinations.forEachIndexed { index, (label, icon, _) ->
@@ -144,13 +159,130 @@ fun JavaClientRoute(onBackToEngineSelect: () -> Unit) {
     }
 
     JavaDialogs(state)
+
+    if (accountOpen) {
+        AccountDialog(onDismiss = { accountOpen = false })
+    }
+}
+
+// ─── Account dialog (offline mode, gated on Microsoft) ─────────────────────
+
+@Composable
+private fun AccountDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var offlineName by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val hasMs = Sessions.hasMicrosoftAccount(ctx)
+    val username = Sessions.activeUsername(ctx) ?: "Not signed in"
+    val kindLabel = when (Sessions.activeAccountKind(ctx)) {
+        "microsoft" -> "Microsoft account"
+        "offline" -> "Offline profile"
+        else -> "No active session"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Account") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.AccountCircle,
+                            contentDescription = null,
+                            modifier = Modifier.padding(8.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    Column {
+                        Text(username, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            kindLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (hasMs) {
+                    OutlinedTextField(
+                        value = offlineName,
+                        onValueChange = { offlineName = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Offline mode") },
+                        placeholder = { Text("Player") },
+                        singleLine = true,
+                    )
+                    Text(
+                        "Play without signing in each time. Multiplayer servers may not accept an offline profile.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Text(
+                        "Offline mode is locked",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        "Sign in with a Microsoft account from the login page first; offline mode unlocks after that.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (hasMs) {
+                TextButton(
+                    onClick = {
+                        val name = offlineName.trim()
+                        if (name.isEmpty()) {
+                            error = "Please enter a username."
+                        } else {
+                            error = null
+                            val uuid = java.util.UUID.randomUUID().toString()
+                            AuthSessionStore.save(
+                                ctx,
+                                AuthSession(
+                                    mcAccessToken = "",
+                                    msRefreshToken = "",
+                                    username = name,
+                                    uuid = uuid,
+                                    expiresAt = 0,
+                                ),
+                            )
+                            Sessions.saveOfflineSession(ctx, name, uuid)
+                            onDismiss()
+                        }
+                    },
+                ) { Text("Play offline") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
 }
 
 // ─── Top bar ─────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun JavaTopBar(onBackToEngineSelect: () -> Unit) {
+private fun JavaTopBar(
+    onBackToEngineSelect: () -> Unit,
+    onOpenAccount: () -> Unit,
+) {
     BoxWithConstraints {
         // The "Move to Rust" text button needs ~200dp next to the brand; on
         // narrow screens collapse it to its icon.
@@ -181,6 +313,10 @@ private fun JavaTopBar(onBackToEngineSelect: () -> Unit) {
                 }
             },
             actions = {
+                // Account: profile + offline-mode switch (gated on Microsoft).
+                IconButton(onClick = onOpenAccount) {
+                    Icon(Icons.Filled.AccountCircle, contentDescription = "Account")
+                }
                 if (compact) {
                     IconButton(onClick = onBackToEngineSelect) {
                         Icon(Icons.Filled.SwapHoriz, contentDescription = "Move to Rust")

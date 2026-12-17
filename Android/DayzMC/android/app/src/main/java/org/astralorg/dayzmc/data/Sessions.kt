@@ -102,6 +102,24 @@ object Sessions {
     fun activeUsername(ctx: Context): String? =
         loadOrInitStoredSession(ctx).sessionId.loggedin.username.trim().ifEmpty { null }
 
+    /** True when `Users/login_session.json` has at least one Microsoft
+     *  account — the gate for showing offline mode (desktop parity,
+     *  commit 17.12.26/15). */
+    fun hasMicrosoftAccount(ctx: Context): Boolean =
+        loadOrInitLoginSession(ctx).loginSession.userMicrosoft.isNotEmpty()
+
+    /** What kind of account the active session is: "microsoft", "offline",
+     *  or null when nobody (or an unknown profile) is signed in. */
+    fun activeAccountKind(ctx: Context): String? {
+        val name = activeUsername(ctx) ?: return null
+        val login = loadOrInitLoginSession(ctx).loginSession
+        return when {
+            login.userMicrosoft.containsKey(name) -> "microsoft"
+            login.userOffline.containsKey(name) -> "offline"
+            else -> null
+        }
+    }
+
     /** Save a Microsoft-authenticated session into both JSON files. */
     fun saveMicrosoftSession(
         ctx: Context,
