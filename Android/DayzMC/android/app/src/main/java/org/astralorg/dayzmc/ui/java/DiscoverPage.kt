@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalLayoutApi::class, kotlinx.coroutines.FlowPreview::class)
+@file:OptIn(ExperimentalLayoutApi::class)
 
 //! Port of desktop `client/java/mod.rs` `render_discover*`: the Modrinth /
 //! CurseForge catalog browser with source switch, category tabs, search, sort
@@ -54,11 +54,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,7 +66,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.debounce
 import org.astralorg.dayzmc.network.Catalog
 import org.astralorg.dayzmc.network.CatalogItem
 import org.astralorg.dayzmc.network.CatalogSource
@@ -93,13 +90,9 @@ fun DiscoverPage(state: JavaClientState) {
     val loading = kind?.let { state.loadingFor(source, it) } ?: false
     // perf/1 port: typing used to re-run the catalog search and re-filter the
     // whole list on every keystroke (i.e. every recomposition). The query is
-    // debounced 180 ms and both lists are remembered against their inputs, so
-    // scrolling/typing no longer re-sorts the catalog each frame.
-    LaunchedEffect(Unit) {
-        snapshotFlow { state.discoverQuery }
-            .debounce(180)
-            .collect { state.discoverDebouncedQuery = it }
-    }
+    // debounced 180 ms inside JavaClientState (snapshotFlow collector) and both
+    // lists are remembered against their inputs, so scrolling/typing no longer
+    // re-sorts the catalog each frame.
     val (items, total) = remember(
         state.discoverDebouncedQuery, state.discoverSource, state.discoverTab,
         state.discoverSort, state.discoverView, state.catalog,

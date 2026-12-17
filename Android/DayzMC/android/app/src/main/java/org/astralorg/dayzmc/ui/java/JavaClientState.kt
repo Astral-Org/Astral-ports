@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.FlowPreview::class)
+
 //! State + actions of the Java client — port of the logic in desktop
 //! `source/src/client/java/mod.rs` and `client/java/dialogs.rs`.
 //!
@@ -18,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.astralorg.dayzmc.data.InstanceConfig
@@ -69,6 +72,14 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
 
     init {
         ensureLauncherLayout(ctx)
+        // perf/1 port: the discover query debounces here (180 ms), inside the
+        // state where the debounced value can stay encapsulated behind its
+        // private setter — DiscoverPage only reads it.
+        scope.launch {
+            androidx.compose.runtime.snapshotFlow { discoverQuery }
+                .debounce(180)
+                .collect { discoverDebouncedQuery = it }
+        }
     }
 
     // ─── Navigation ────────────────────────────────────────────────────────
@@ -160,7 +171,7 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
     var discoverView by mutableIntStateOf(20)
     var discoverQuery by mutableStateOf("")
     /** perf/1 port: the query the list + search actually filter with
-     *  (debounced; updated from DiscoverPage's snapshotFlow collector). */
+     *  (debounced; updated by this state's init snapshotFlow collector). */
     var discoverDebouncedQuery by mutableStateOf("")
         private set
 
