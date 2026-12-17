@@ -22,6 +22,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../source" && pwd)"
+# All cargo invocations run against the vendored workspace, not the caller's cwd.
+cd "$ROOT"
 
 PROFILE="release"
 RELEASE=0
