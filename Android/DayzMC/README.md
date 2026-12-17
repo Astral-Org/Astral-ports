@@ -91,6 +91,8 @@ Distributed under the **GNU General Public License v3.0**. See [`LICENSE`](https
 
 A native Jetpack Compose / Material 3 port of this launcher lives in
 [`android/`](android/README.md): same startup routing, same `dayz-mc` data
-formats, same Microsoft device-code auth chain, M3 dark palette ported 1:1.
-Build it with `./gradlew :app:assembleDebug` (or open `android/` in Android
-Studio).
+formats (including `launcher/java/instances/*/instance.json` and the
+`launcher/html` catalog cache), same Microsoft device-code auth chain, M3
+dark palette ported 1:1, and the Java client (Home, Discover, Skins) ported
+from the Rust sources. Build it with `./gradlew :app:assembleDebug` (or open
+`android/` in Android Studio).
