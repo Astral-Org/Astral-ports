@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -69,10 +70,13 @@ fun EngineSelectRoute(onSelected: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = if (compact) 0.dp else 16.dp),
+        // Phones start content near the top: a centred block on a tall screen
+        // reads as an empty page. Wider windows keep the desktop centring.
+        verticalArrangement = if (compact) Arrangement.Top else Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Spacer(Modifier.height(if (compact) 40.dp else 0.dp))
         Text(
             text = "DayzMC · Select Engine",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
