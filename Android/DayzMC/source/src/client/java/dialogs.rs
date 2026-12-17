@@ -133,6 +133,8 @@ pub(super) struct JavaDialogs {
     pub search_results_total: usize,
     pub search_results_query: String,
     pub search_results_dirty: bool,
+    /// Generation counter for the catalog search debounce (perf/1).
+    pub search_debounce_gen: usize,
 
     pub icon_seed: u32,
     pub icon_bg_idx: usize,
@@ -149,6 +151,10 @@ pub(super) struct JavaDialogs {
     pub pending_import_path: Option<PathBuf>,
     pub status: Option<String>,
     pub status_error: bool,
+    /// perf/4: busy flags while instance creation/import runs on the
+    /// background executor.
+    pub creating: bool,
+    pub importing: bool,
 }
 
 impl JavaDialogs {
@@ -180,6 +186,7 @@ impl JavaDialogs {
             search_results_total: 0,
             search_results_query: String::new(),
             search_results_dirty: true,
+            search_debounce_gen: 0,
             icon_seed: 0x1234_5678,
             icon_bg_idx: 2,
             icon_symbol_idx: 0,
@@ -193,6 +200,8 @@ impl JavaDialogs {
             pending_import_path: None,
             status: None,
             status_error: false,
+            creating: false,
+            importing: false,
         }
     }
 
@@ -246,7 +255,7 @@ fn status_line(status: Option<String>, is_error: bool) -> Option<Div> {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(role_icon(icon_name, 16.0, role))
                 .child(msg),
             TypeRole::BodySmall,
@@ -416,9 +425,23 @@ impl JavaClientView {
                 let value = input.read(cx).value().to_string();
                 if this.dialogs.search_query != value {
                     this.dialogs.search_query = value;
-                    this.dialogs.search_results_dirty = true;
-                    let now = this.now_ms();
-                    this.note_content_changed(now);
+                    // perf/1: a keystroke must not restart the entrance
+                    // stagger; the catalog search itself is debounced.
+                    this.dialogs.search_debounce_gen =
+                        this.dialogs.search_debounce_gen.wrapping_add(1);
+                    let gen = this.dialogs.search_debounce_gen;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.dialogs.search_debounce_gen == gen {
+                                this.dialogs.search_results_dirty = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                     cx.notify();
                 }
             })
@@ -488,7 +511,7 @@ impl JavaClientView {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = this.update(cx, |view, cx| {
-                        view.create_instance_from_modpack(path);
+                        view.create_instance_from_modpack(path, cx);
                         cx.notify();
                     });
                 }
@@ -565,7 +588,10 @@ impl JavaClientView {
         cx.notify();
     }
 
-    fn create_instance_from_modpack(&mut self, path: PathBuf) {
+    fn create_instance_from_modpack(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -582,22 +608,39 @@ impl JavaClientView {
             cfg.game_version = FALLBACK_GAME_VERSIONS[0].into();
         }
         cfg.modpack_file = Some(path.to_string_lossy().to_string());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Created modpack instance at {}", dir.display());
-                self.dialogs.create_open = false;
-                self.dialogs.status = Some(format!("Installed modpack: {name}"));
-                self.dialogs.status_error = false;
-            }
-            Err(e) => {
-                tracing::error!("Failed to create modpack instance: {e}");
-                self.dialogs.status = Some(format!("Could not install modpack: {e}"));
-                self.dialogs.status_error = true;
-            }
-        }
+        // perf/4: create on the background executor; keep the UI responsive.
+        self.dialogs.creating = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created modpack instance at {}", dir.display());
+                        this.dialogs.create_open = false;
+                        this.dialogs.status = Some(format!("Installed modpack: {name}"));
+                        this.dialogs.status_error = false;
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create modpack instance: {e}");
+                        this.dialogs.status = Some(format!("Could not install modpack: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn submit_custom_instance(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.creating {
+            return;
+        }
         let loader = self.dialogs.loader;
         let version = if self.dialogs.game_version.trim().is_empty() {
             self.catalog
@@ -638,20 +681,34 @@ impl JavaClientView {
             .icon_image
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Created instance '{}' at {}", name, dir.display());
-                self.dialogs.status = Some(format!("Created instance: {name}"));
-                self.dialogs.status_error = false;
-                self.close_create_dialog(cx);
-            }
-            Err(e) => {
-                tracing::error!("Failed to create instance: {e}");
-                self.dialogs.status = Some(format!("Could not create instance: {e}"));
-                self.dialogs.status_error = true;
-            }
-        }
+        // perf/4: create on the background executor; show busy state instead
+        // of freezing the frame.
+        self.dialogs.creating = true;
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.creating = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Created instance '{}' at {}", name, dir.display());
+                        this.dialogs.status = Some(format!("Created instance: {name}"));
+                        this.dialogs.status_error = false;
+                        this.close_create_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to create instance: {e}");
+                        this.dialogs.status = Some(format!("Could not create instance: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ensure_version_choices(&mut self) {
@@ -841,6 +898,9 @@ impl JavaClientView {
     }
 
     fn submit_import(&mut self, cx: &mut Context<Self>) {
+        if self.dialogs.importing {
+            return;
+        }
         if self.dialogs.import_paths.is_empty() {
             self.dialogs.status = Some("Add a launcher path first.".into());
             self.dialogs.status_error = true;
@@ -848,21 +908,36 @@ impl JavaClientView {
             return;
         }
         let paths = self.dialogs.import_paths.clone();
-        match instances::import_launcher_paths(&paths) {
-            Ok(imported) => {
-                tracing::info!("Imported {} instance(s)", imported.len());
-                self.dialogs.import_paths.clear();
-                self.dialogs.status = Some(format!("Imported {} instance(s).", imported.len()));
-                self.dialogs.status_error = false;
-                self.close_import_dialog(cx);
-            }
-            Err(e) => {
-                tracing::error!("Import failed: {e}");
-                self.dialogs.status = Some(format!("Import failed: {e}"));
-                self.dialogs.status_error = true;
+        // perf/4: the import scans directories on disk; run it on the
+        // background executor and batch the status update at the end.
+        self.dialogs.importing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::import_launcher_paths(&paths) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dialogs.importing = false;
+                match result {
+                    Ok(imported) => {
+                        tracing::info!("Imported {} instance(s)", imported.len());
+                        this.dialogs.import_paths.clear();
+                        this.dialogs.status =
+                            Some(format!("Imported {} instance(s).", imported.len()));
+                        this.dialogs.status_error = false;
+                        this.close_import_dialog(cx);
+                    }
+                    Err(e) => {
+                        tracing::error!("Import failed: {e}");
+                        this.dialogs.status = Some(format!("Import failed: {e}"));
+                        this.dialogs.status_error = true;
+                    }
+                }
                 cx.notify();
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn tick_dialogs(&mut self, now_ms: f64) -> bool {
@@ -909,7 +984,11 @@ impl JavaClientView {
                 .action(
                     material_button("java-custom-create", ButtonVariant::Filled)
                         .icon(button_icon("add"))
-                        .child("Create instance")
+                        .child(if self.dialogs.creating {
+                            "Creating…"
+                        } else {
+                            "Create instance"
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.submit_custom_instance(cx);
                         })),
@@ -953,13 +1032,15 @@ impl JavaClientView {
 
         let trimmed = query.trim().to_string();
         if !trimmed.is_empty() {
-            if self.dialogs.search_results_dirty
-                || self.dialogs.search_results_query != trimmed
-            {
-                let all = self.catalog.search_all(&trimmed);
-                self.dialogs.search_results_total = all.len();
+            // perf/1: only re-filter when the debounced search actually marked
+            // the results dirty — not on every keystroke render.
+            if self.dialogs.search_results_dirty {
+                // perf/2: search_all clones only the top 16 matches now and
+                // reports the total separately.
+                let (all, total_matches) = self.catalog.search_all(&trimmed);
+                self.dialogs.search_results_total = total_matches;
                 self.dialogs.search_results =
-                    all.into_iter().take(16).map(Rc::new).collect();
+                    all.into_iter().map(Rc::new).collect();
                 self.dialogs.search_results_query = trimmed.clone();
                 self.dialogs.search_results_dirty = false;
             }
@@ -1109,11 +1190,11 @@ impl JavaClientView {
                                                     .truncate()
                                                     .child(item.title.clone()),
                                             )
-                                            .child(
-                                                div()
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded_full()
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(3.0))
+                                                        .rounded_full()
                                                     .bg(color(match item.source {
                                                         CatalogSource::Modrinth => {
                                                             ColorRole::SECONDARY_CONTAINER
@@ -1288,7 +1369,7 @@ impl JavaClientView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .child(
                 material_button("java-custom-upload", ButtonVariant::Outlined)
                     .button_size(ButtonSize::Small)
@@ -1340,7 +1421,8 @@ impl JavaClientView {
             );
         }
 
-        // Version dropdown field: clicking toggles a searchable anchored panel.
+        // m3/5: proper outlined-select anatomy — value left-aligned taking the
+        // full width, chevron trailing with a fixed gap.
         let version_button = material_button("java-version-button", ButtonVariant::Outlined)
             .w_full()
             .button_size(ButtonSize::Medium)
@@ -1350,10 +1432,9 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
                     .gap(rem(12.0))
                     .child(
-                        m3_type(div(), TypeRole::BodyLarge)
+                        m3_type(div().flex_1(), TypeRole::BodyLarge)
                             .text_color(color(ColorRole::ON_SURFACE))
                             .child(version.clone()),
                     )
@@ -1366,7 +1447,7 @@ impl JavaClientView {
         let mut version_field = div()
             .flex()
             .flex_col()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .child(field_label("Game version"))
             .child(version_button);
 
@@ -1458,7 +1539,8 @@ impl JavaClientView {
                 .rounded(px(18.0))
                 .w_full()
                 .p(rem(12.0))
-                .mt(px((1.0 - panel_p) * 6.0))
+                // m3/5: no margin animation — it shifted every sibling field
+                // while the panel opened. Opacity fade only.
                 .opacity((0.2 + 0.8 * panel_p).clamp(0.0, 1.0))
                 .child(
                     div()
@@ -1554,14 +1636,14 @@ impl JavaClientView {
             div()
                 .flex()
                 .flex_col()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(field_label("Game version type"))
                 .child(flags_row)
         } else {
             div()
                 .flex()
                 .flex_col()
-                .gap(rem(6.0))
+                .gap(rem(8.0))
                 .child(field_label("Loader version"))
                 .child(channel_row)
         };
@@ -1581,7 +1663,9 @@ impl JavaClientView {
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    // m3/5: centre the preview against the field column instead
+                    // of top-aligning an 80px icon with short text.
+                    .items_center()
                     .gap(rem(14.0))
                     .child(div().flex_shrink_0().child(preview))
                     .child(
@@ -1605,13 +1689,22 @@ impl JavaClientView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(rem(6.0))
+                    .gap(rem(8.0))
                     .child(field_label("Loader"))
                     .child(loader_row),
             )
             .child(version_field)
             .child(loader_version_section)
-            .when_some(status, |el, s| el.child(s))
+            // m3/5: fixed-height status slot so appearing status text does not
+            // shift the fields above it.
+            .child(
+                div()
+                    .min_h(rem(20.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .when_some(status, |el, s| el.child(s)),
+            )
             .into_any_element()
     }
 
@@ -1643,7 +1736,7 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(rem(6.0))
+                    .gap(rem(8.0))
                     .child(render_icon_preview(
                         bg_idx,
                         symbol_idx,
@@ -1708,8 +1801,8 @@ impl JavaClientView {
                 MaterialCard::new(format!("java-editor-bg-{i}"), CardVariant::Filled)
                     .selected(selected)
                     .rounded(px(14.0))
-                    .w(px(42.0))
-                    .h(px(42.0))
+                    .w(px(44.0))
+                    .h(px(44.0))
                     .p(px(3.0))
                     .accessibility_label(format!("Background color {}", i + 1))
                     .on_click(move |_, _, cx| {
@@ -1786,8 +1879,8 @@ impl JavaClientView {
             .flex_row()
             .gap(rem(18.0))
             .px(rem(24.0))
-            .pt(rem(2.0))
-            .pb(rem(4.0))
+            .pt(rem(8.0))
+            .pb(rem(8.0))
             .child(
                 div()
                     .w(px(160.0))
@@ -1809,7 +1902,7 @@ impl JavaClientView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(rem(6.0))
+                            .gap(rem(8.0))
                             .child(
                                 m3_type(div(), TypeRole::TitleSmall)
                                     .text_color(color(ColorRole::ON_SURFACE))
@@ -1822,7 +1915,7 @@ impl JavaClientView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(rem(6.0))
+                            .gap(rem(8.0))
                             .child(
                                 m3_type(div(), TypeRole::TitleSmall)
                                     .text_color(color(ColorRole::ON_SURFACE))
@@ -1834,7 +1927,7 @@ impl JavaClientView {
 
         let view_dialog = view.clone();
         MaterialDialog::new("java-icon-editor-dialog")
-            .size(DialogSize::Small)
+            .size(DialogSize::Medium)
             .width(560.0)
             .headline("Icon editor")
             .close_button("Close")
@@ -1899,9 +1992,8 @@ impl JavaClientView {
                                 .flex_row()
                                 .items_center()
                                 .gap(rem(8.0))
-                                .pl(rem(12.0))
-                                .pr(rem(4.0))
-                                .py(rem(4.0))
+                                .px(rem(12.0))
+                                .py(rem(8.0))
                                 .child(role_icon("folder", 20.0, ColorRole::PRIMARY))
                                 .child(
                                     div()
@@ -1987,15 +2079,23 @@ impl JavaClientView {
             );
         }
 
-        if let Some(status) =
-            status_line(self.dialogs.status.clone(), self.dialogs.status_error)
-        {
-            body = body.child(status);
-        }
+        // m3/5: fixed-height status slot so the import status never shifts the
+        // rows above it.
+        body = body.child(
+            div()
+                .min_h(rem(20.0))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when_some(
+                    status_line(self.dialogs.status.clone(), self.dialogs.status_error),
+                    |el, s| el.child(s),
+                ),
+        );
 
         let view_dialog = view;
         MaterialDialog::new("java-import-dialog")
-            .size(DialogSize::Small)
+            .size(DialogSize::Medium)
             .width(560.0)
             .headline("Import instance")
             .close_button("Close")
@@ -2018,7 +2118,11 @@ impl JavaClientView {
             .action(
                 material_button("java-import-submit", ButtonVariant::Filled)
                     .icon(button_icon("download"))
-                    .child("Import")
+                    .child(if self.dialogs.importing {
+                        "Importing…"
+                    } else {
+                        "Import"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.submit_import(cx))),
             )
             .on_dismiss(move |_window, cx| {

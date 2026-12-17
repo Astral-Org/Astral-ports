@@ -229,6 +229,38 @@ const DISCOVER_TABS: [(&str, &str); 6] = [
     ("Servers", "dns"),
 ];
 
+/// Precomputed display model for one catalog card row (perf/2): everything
+/// `render_catalog_card` needs is built once when the list is (re)filtered, so
+/// the render path does no RFC-3339 parsing, no `format!` label building and
+/// no repeated String clones per frame.
+pub(super) struct CatalogRowVm {
+    pub item: Rc<CatalogItem>,
+    pub title: String,
+    pub author_label: String,
+    pub description: String,
+    pub updated_label: String,
+    pub downloads_label: String,
+    pub follows_label: String,
+    pub loader_label: &'static str,
+    pub tags: Vec<String>,
+}
+
+impl CatalogRowVm {
+    fn new(item: Rc<CatalogItem>) -> Self {
+        Self {
+            author_label: format!("by {}", item.author),
+            updated_label: relative_time(&item.updated_at),
+            downloads_label: format_count(item.downloads),
+            follows_label: format_count(item.follows),
+            loader_label: item.primary_loader(),
+            tags: item.categories.iter().take(4).cloned().collect(),
+            title: item.title.clone(),
+            description: item.description.clone(),
+            item,
+        }
+    }
+}
+
 pub struct JavaClientView {
     parent: WeakEntity<RootView>,
     start_time: Instant,
@@ -243,7 +275,12 @@ pub struct JavaClientView {
     discover_view: usize,
     discover_search: Option<Entity<InputState>>,
     discover_query: String,
-    discover_items: Vec<Rc<CatalogItem>>,
+    /// The query the discover list was last filtered with (perf/1: updated by
+    /// the search debounce, not on every keystroke).
+    discover_filtered_query: String,
+    /// Generation counter for the discover search debounce task.
+    discover_search_debounce: usize,
+    discover_rows: Vec<Rc<CatalogRowVm>>,
     discover_total: usize,
     discover_items_dirty: bool,
     icon_cache: HashMap<String, PathBuf>,
@@ -259,6 +296,9 @@ pub struct JavaClientView {
     loading_cf_modpacks: bool,
     fetch_errors: Vec<String>,
     notice: Option<(String, bool)>,
+    /// perf/4: busy flag while a catalog install runs on the background
+    /// executor.
+    installing: bool,
 
     // Content entrance stagger.
     content_anim_start_ms: f64,
@@ -350,7 +390,9 @@ impl JavaClientView {
             discover_view: 20,
             discover_search: None,
             discover_query: String::new(),
-            discover_items: Vec::new(),
+            discover_filtered_query: String::new(),
+            discover_search_debounce: 0,
+            discover_rows: Vec::new(),
             discover_total: 0,
             discover_items_dirty: true,
             icon_cache: HashMap::new(),
@@ -366,6 +408,7 @@ impl JavaClientView {
             loading_cf_modpacks: false,
             fetch_errors: Vec::new(),
             notice: None,
+            installing: false,
             content_anim_start_ms: now,
             dialogs,
             skin_state: SkinState::new(now),
@@ -387,6 +430,12 @@ impl JavaClientView {
     }
 
     pub(super) fn note_content_changed(&mut self, now_ms: f64) {
+        // perf/1: restarting the entrance stagger mid-flight re-animates the
+        // whole page for another ~500 ms. If a stagger is still settling, let
+        // it finish instead of extending the storm.
+        if now_ms < self.content_anim_end() {
+            return;
+        }
         self.content_anim_start_ms = now_ms;
     }
 
@@ -596,7 +645,10 @@ impl JavaClientView {
         if items.len() > view_count {
             items.truncate(view_count);
         }
-        self.discover_items = items.into_iter().map(Rc::new).collect();
+        self.discover_rows = items
+            .into_iter()
+            .map(|item| Rc::new(CatalogRowVm::new(Rc::new(item))))
+            .collect();
         self.discover_items_dirty = false;
     }
 
@@ -669,9 +721,27 @@ impl JavaClientView {
                 let value = input.read(cx).value().to_string();
                 if this.discover_query != value {
                     this.discover_query = value;
-                    this.discover_items_dirty = true;
-                    let now = this.now_ms();
-                    this.note_content_changed(now);
+                    // perf/1: a keystroke must not restart the entrance
+                    // stagger, and the actual filtering is debounced so fast
+                    // typing does not re-filter per character.
+                    this.discover_search_debounce =
+                        this.discover_search_debounce.wrapping_add(1);
+                    let gen = this.discover_search_debounce;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(180))
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.discover_search_debounce == gen
+                                && this.discover_query != this.discover_filtered_query
+                            {
+                                this.discover_filtered_query = this.discover_query.clone();
+                                this.discover_items_dirty = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
                     cx.notify();
                 }
             })
@@ -794,6 +864,9 @@ impl JavaClientView {
     }
 
     fn install_catalog_project(&mut self, item: &CatalogItem, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
         let version = item
             .versions
             .last()
@@ -821,17 +894,35 @@ impl JavaClientView {
             CatalogKind::Mod => "extension".into(),
         });
         cfg.icon_bg = Some("#6750A4".into());
-        match instances::create_java_instance(&cfg) {
-            Ok(dir) => {
-                tracing::info!("Installed {} at {}", item.title, dir.display());
-                self.notice = Some((format!("Installed {} • {} {}", item.title, loader, version), false));
-            }
-            Err(e) => {
-                tracing::error!("Failed to install {}: {e}", item.title);
-                self.notice = Some((format!("Could not install {}: {e}", item.title), true));
-            }
-        }
+        // perf/4: install writes to disk; run it on the background executor
+        // and report through the notice banner when it lands.
+        self.installing = true;
+        let title = item.title.clone();
+        let loader_label = loader;
+        self.notice = Some((format!("Installing {title}…"), false));
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { instances::create_java_instance(&cfg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.installing = false;
+                match result {
+                    Ok(dir) => {
+                        tracing::info!("Installed {} at {}", title, dir.display());
+                        this.notice =
+                            Some((format!("Installed {} • {} {}", title, loader_label, version), false));
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to install {}: {e}", title);
+                        this.notice = Some((format!("Could not install {}: {e}", title), true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_home(&mut self, now_ms: f64, cx: &mut Context<Self>) -> AnyElement {
@@ -1000,7 +1091,7 @@ impl JavaClientView {
                             .flex_col()
                             .items_center()
                             .justify_center()
-                            .px(rem(32.0))
+                            .px(rem(24.0))
                             .child(hero)
                             .child(action_block),
                     )
@@ -1021,7 +1112,7 @@ impl JavaClientView {
     fn render_discover_list(
         &mut self,
         now_ms: f64,
-        items: Vec<Rc<CatalogItem>>,
+        items: Vec<Rc<CatalogRowVm>>,
         loading: bool,
         query: &str,
         source: CatalogSource,
@@ -1257,10 +1348,10 @@ impl JavaClientView {
             .pt(rem(2.0))
             .pb(rem(8.0));
 
-        for (index, item) in items.into_iter().enumerate() {
+        for (index, row) in items.into_iter().enumerate() {
             let (raw_p, _eased_p) = self.content_anim_progress(now_ms, index);
             let opacity = raw_p.clamp(0.0, 1.0);
-            let card = self.render_catalog_card(item, index, view.clone());
+            let card = self.render_catalog_card(&row, index, view.clone());
             list = list.child(div().opacity(opacity).child(card));
         }
         list.into_any_element()
@@ -1268,11 +1359,12 @@ impl JavaClientView {
 
     fn render_catalog_card(
         &mut self,
-        item: Rc<CatalogItem>,
+        row: &CatalogRowVm,
         index: usize,
         view: WeakEntity<JavaClientView>,
     ) -> AnyElement {
-        let item_for_click = Rc::clone(&item);
+        let item = Rc::clone(&row.item);
+        let item_for_click = Rc::clone(&row.item);
         let accent_bg = item
             .accent
             .map(|c| rgba((c << 8) | 0x55))
@@ -1315,16 +1407,12 @@ impl JavaClientView {
             .flex_shrink_0()
             .child(icon);
 
-        // Tags: up to 4 categories + loader.
-        let mut tags = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        let mut shown = 0usize;
-        for cat in &item.categories {
-            if shown >= 4 {
-                break;
-            }
+        // Tags: up to 4 categories + loader (precomputed in the row VM).
+        let mut tags = div().flex().flex_row().flex_wrap().gap(px(8.0));
+        for cat in &row.tags {
             tags = tags.child(
                 div()
-                    .px(px(9.0))
+                    .px(px(8.0))
                     .py(px(3.0))
                     .rounded_full()
                     .bg(color(ColorRole::SECONDARY_CONTAINER))
@@ -1334,12 +1422,11 @@ impl JavaClientView {
                             .child(cat.clone()),
                     ),
             );
-            shown += 1;
         }
-        let loader = item.primary_loader();
+        let loader = row.loader_label;
         tags = tags.child(
             div()
-                .px(px(9.0))
+                .px(px(8.0))
                 .py(px(3.0))
                 .rounded_full()
                 .bg(color(ColorRole::TERTIARY_CONTAINER))
@@ -1354,19 +1441,19 @@ impl JavaClientView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(rem(6.0))
+            .gap(rem(8.0))
             .min_w_0()
             .child(
                 m3_type(div(), TypeRole::TitleMedium)
                     .text_color(color(ColorRole::ON_SURFACE))
                     .truncate()
-                    .child(item.title.clone()),
+                    .child(row.title.clone()),
             )
             .child(
                 m3_type(div(), TypeRole::BodySmall)
                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                     .flex_shrink_0()
-                    .child(format!("by {}", item.author)),
+                    .child(row.author_label.clone()),
             );
 
         let source_role = match item.source {
@@ -1382,13 +1469,15 @@ impl JavaClientView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(px(6.0))
+            .gap(px(8.0))
+            // m3/5: fixed width so Install buttons and stat rows align across
+            // all cards regardless of text width.
+            .w(px(120.0))
             .flex_shrink_0()
             .child(
-                material_button(
-                    format!("java-install-{}-{}-{}-{}", index, item.source.label(), item.kind.storage_label(), item.id),
-                    ButtonVariant::Tonal,
-                )
+                // perf/2: short stable element ids instead of long format!
+                // strings including source/kind/id per frame.
+                material_button(format!("java-install-{index}"), ButtonVariant::Tonal)
                 .button_size(ButtonSize::Small)
                 .icon(button_icon("add"))
                 .child("Install")
@@ -1410,7 +1499,7 @@ impl JavaClientView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .child(role_icon(
                                 "download",
                                 14.0,
@@ -1419,7 +1508,7 @@ impl JavaClientView {
                             .child(
                                 m3_type(div(), TypeRole::LabelSmall)
                                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                    .child(format_count(item.downloads)),
+                                    .child(row.downloads_label.clone()),
                             ),
                     )
                     .child(
@@ -1427,7 +1516,7 @@ impl JavaClientView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(3.0))
+                            .gap(px(4.0))
                             .child(role_icon(
                                 "favorite",
                                 14.0,
@@ -1436,7 +1525,7 @@ impl JavaClientView {
                             .child(
                                 m3_type(div(), TypeRole::LabelSmall)
                                     .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                                    .child(format_count(item.follows)),
+                                    .child(row.follows_label.clone()),
                             ),
                     ),
             )
@@ -1445,7 +1534,7 @@ impl JavaClientView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(4.0))
                     .child(role_icon(
                         "schedule",
                         14.0,
@@ -1454,23 +1543,15 @@ impl JavaClientView {
                     .child(
                         m3_type(div(), TypeRole::LabelSmall)
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child(relative_time(&item.updated_at)),
+                            .child(row.updated_label.clone()),
                     ),
             );
 
-        MaterialCard::new(
-            format!(
-                "java-discover-item-{}-{}-{}",
-                item.source.label(),
-                item.kind.storage_label(),
-                item.id
-            ),
-            CardVariant::Filled,
-        )
+        MaterialCard::new(format!("java-discover-item-{index}"), CardVariant::Filled)
         .rounded(px(22.0))
         .w_full()
         .p(rem(12.0))
-        .accessibility_label(item.title.clone())
+        .accessibility_label(row.title.clone())
         .child(
             div()
                 .w_full()
@@ -1491,7 +1572,7 @@ impl JavaClientView {
                             m3_type(div(), TypeRole::BodyMedium)
                                 .text_color(color(ColorRole::ON_SURFACE_VARIANT))
                                 .line_clamp(2)
-                                .child(item.description.clone()),
+                                .child(row.description.clone()),
                         )
                         .child(tags)
                         .child(
@@ -1499,11 +1580,11 @@ impl JavaClientView {
                                 .flex()
                                 .flex_row()
                                 .items_center()
-                                .gap(rem(6.0))
+                                .gap(rem(8.0))
                                 .child(
                                     div()
                                         .px(px(8.0))
-                                        .py(px(2.0))
+                                        .py(px(3.0))
                                         .rounded_full()
                                         .bg(color(source_role))
                                         .child(
@@ -1538,7 +1619,7 @@ impl JavaClientView {
         let tab = self.discover_tab.min(DISCOVER_TABS.len() - 1);
         let sort_idx = self.discover_sort;
         let view_count = self.discover_view;
-        let query = self.discover_query.clone();
+        let query = self.discover_filtered_query.clone();
         let kind = match tab {
             0 => Some(CatalogKind::Modpack),
             1 => Some(CatalogKind::Mod),
@@ -1549,7 +1630,7 @@ impl JavaClientView {
             .unwrap_or(false);
 
         self.ensure_discover_items(source, kind, &query, sort_idx, view_count);
-        let items = self.discover_items.clone();
+        let items = self.discover_rows.clone();
         let total = self.discover_total;
 
         let heading = match tab {
@@ -1603,11 +1684,13 @@ impl JavaClientView {
                     }),
             );
 
+        // m3/5: the chips align to the headline block's end edge instead of
+        // floating at its vertical center.
         let header = div()
             .w_full()
             .flex()
             .flex_row()
-            .items_center()
+            .items_end()
             .justify_between()
             .gap(rem(12.0))
             .child(
@@ -1623,7 +1706,7 @@ impl JavaClientView {
                     .child(
                         m3_type(div(), TypeRole::BodyMedium)
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT))
-                            .child("Browse projects fetched into launcher/html"),
+                            .child("Browse mods and modpacks from Modrinth & CurseForge"),
                     ),
             )
             .child(source_switch);
@@ -1705,6 +1788,7 @@ impl JavaClientView {
 
         let controls = div()
             .w_full()
+            .h(px(36.0))
             .flex()
             .flex_row()
             .items_center()
@@ -1725,13 +1809,22 @@ impl JavaClientView {
                     .flex_row()
                     .items_center()
                     .gap(rem(8.0))
-                    .when(loading, |el| {
-                        el.child(role_icon(
-                            "sync",
-                            16.0,
-                            ColorRole::ON_SURFACE_VARIANT,
-                        ))
-                    })
+                    // m3/5: reserved spinner slot so the count label never
+                    // shifts when loading starts/stops.
+                    .child(
+                        div()
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(loading, |el| {
+                                el.child(role_icon(
+                                    "sync",
+                                    16.0,
+                                    ColorRole::ON_SURFACE_VARIANT,
+                                ))
+                            }),
+                    )
                     .child(
                         m3_type(div(), TypeRole::LabelLarge)
                             .text_color(color(ColorRole::ON_SURFACE_VARIANT))
@@ -1786,9 +1879,13 @@ impl JavaClientView {
         });
 
         let mut content = div().flex_1().min_h_0().flex().flex_col();
-        if let Some(banner) = notice_banner {
-            content = content.child(banner);
-        }
+        // m3/5: fixed-height notice slot so the banner never pushes the list
+        // down when it appears or is dismissed.
+        let notice_slot = match notice_banner {
+            Some(banner) => div().w_full().h(px(40.0)).flex().items_center().child(banner),
+            None => div().w_full().h(px(40.0)),
+        };
+        content = content.child(notice_slot);
         content = content.child(self.render_discover_list(
             now_ms,
             items,
@@ -1811,8 +1908,8 @@ impl JavaClientView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .px(rem(28.0))
-                    .pt(rem(22.0))
+                    .px(rem(24.0))
+                    .pt(rem(20.0))
                     .gap(rem(12.0))
                     .child(
                         div()
@@ -1838,7 +1935,7 @@ impl JavaClientView {
             .items_center()
             .justify_center()
             .bg(color(ColorRole::SURFACE))
-            .px(rem(32.0))
+            .px(rem(24.0))
             .child(
                 div()
                     .opacity(p)
@@ -1917,9 +2014,24 @@ impl Render for JavaClientView {
             ),
         };
 
-        let create_dialog = self.render_create_dialog(window, cx);
-        let import_dialog = self.render_import_dialog(window, cx);
-        let icon_editor_dialog = self.render_icon_editor_dialog(window, cx);
+        // perf/2: build each dialog tree only while it is open — previously all
+        // three were built every frame even when hidden (the icon editor alone
+        // builds 36 tiles per frame).
+        let create_dialog = if self.dialogs.create_open {
+            self.render_create_dialog(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let import_dialog = if self.dialogs.import_open {
+            self.render_import_dialog(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let icon_editor_dialog = if self.dialogs.icon_editor_open {
+            self.render_icon_editor_dialog(window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
 
         div()
             .size_full()
