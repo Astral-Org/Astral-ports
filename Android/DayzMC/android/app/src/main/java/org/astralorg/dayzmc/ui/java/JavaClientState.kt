@@ -32,7 +32,6 @@ import org.astralorg.dayzmc.network.CatalogKind
 import org.astralorg.dayzmc.network.CatalogSource
 import org.astralorg.dayzmc.network.FetchJob
 import java.io.File
-import java.io.IOException
 
 enum class CreatePage { Choose, Custom }
 
@@ -216,6 +215,13 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
         private set
     var status by mutableStateOf<String?>(null)
     var statusError by mutableStateOf(false)
+    /** perf/4 port: busy flags while instance work runs on Dispatchers.IO. */
+    var creating by mutableStateOf(false)
+        private set
+    var importing by mutableStateOf(false)
+        private set
+    var installing by mutableStateOf(false)
+        private set
 
     /** Set by Home's "Upload modpack" menu; the dialog layer launches the file picker. */
     var requestPickModpack by mutableStateOf(false)
@@ -296,6 +302,7 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
 
     /** submit_custom_instance. */
     fun submitCustomInstance() {
+        if (creating) return
         val version = if (gameVersion.trim().isEmpty()) {
             catalog.versions.firstOrNull()?.id ?: FALLBACK_GAME_VERSIONS[0]
         } else gameVersion
@@ -306,15 +313,21 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
             iconSymbol = ICON_SYMBOLS[iconSymbolIdx % ICON_SYMBOLS.size],
             iconImage = iconImage,
         )
-        try {
-            createJavaInstance(ctx, cfg)
-            status = "Created instance: $instanceName"
-            statusError = false
-            closeCreateDialog()
-            refreshInstances()
-        } catch (e: IOException) {
-            status = "Could not create instance: ${e.message}"
-            statusError = true
+        // perf/4 port: instance creation writes to disk; run it on
+        // Dispatchers.IO with a busy state instead of blocking the frame.
+        creating = true
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { createJavaInstance(ctx, cfg) } }
+            creating = false
+            if (result.isSuccess) {
+                status = "Created instance: $instanceName"
+                statusError = false
+                closeCreateDialog()
+                refreshInstances()
+            } else {
+                status = "Could not create instance: ${result.exceptionOrNull()?.message}"
+                statusError = true
+            }
         }
     }
 
@@ -347,6 +360,7 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
 
     /** install_catalog_project: one-tap install from Discover. */
     fun installCatalogProject(item: CatalogItem) {
+        if (installing) return
         val available = catalog.versions.map { it.id }
         val version = item.versions.lastOrNull()?.takeIf { it.isNotEmpty() && (available.isEmpty() || it in available) }
             ?: catalog.versions.firstOrNull()?.id
@@ -359,30 +373,42 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
             iconSymbol = if (item.kind == CatalogKind.Modpack) "inventory_2" else "extension",
             iconBg = "#6750A4",
         )
-        try {
-            createJavaInstance(ctx, cfg)
-            notice = Notice("Installed ${item.title} • $loader $version", false)
-        } catch (e: IOException) {
-            notice = Notice("Could not install ${item.title}: ${e.message}", true)
+        // perf/4 port: run on Dispatchers.IO and report through the notice.
+        installing = true
+        notice = Notice("Installing ${item.title}…", false)
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { createJavaInstance(ctx, cfg) } }
+            installing = false
+            if (result.isSuccess) {
+                notice = Notice("Installed ${item.title} • $loader $version", false)
+            } else {
+                notice = Notice("Could not install ${item.title}: ${result.exceptionOrNull()?.message}", true)
+            }
+            refreshInstances()
         }
-        refreshInstances()
     }
 
     /** create_instance_from_modpack: register an uploaded .mrpack as an instance. */
     fun createInstanceFromModpack(uri: Uri, displayName: String) {
+        if (creating) return
         val name = displayName.substringBeforeLast('.').ifEmpty { "Modpack" }
         val version = gameVersion.ifEmpty { FALLBACK_GAME_VERSIONS[0] }
         val cfg = InstanceConfig.newJava(name, "Modpack", version, "Latest", iconSeed)
+        creating = true
         scope.launch {
+            // perf/4 port: the pack copy is file I/O; keep it off the main thread.
             val result = runCatching {
-                val dir = createJavaInstance(ctx, cfg)
-                // Keep a copy of the pack inside the instance (desktop stores the picked path).
-                val target = File(dir, File(displayName).name)
-                ctx.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
-                val stored = cfg.copy(modpackFile = target.absolutePath)
-                org.astralorg.dayzmc.data.atomicWrite(File(dir, "instance.json"), instanceJsonText(stored))
-                dir
+                withContext(Dispatchers.IO) {
+                    val dir = createJavaInstance(ctx, cfg)
+                    // Keep a copy of the pack inside the instance (desktop stores the picked path).
+                    val target = File(dir, File(displayName).name)
+                    ctx.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } }
+                    val stored = cfg.copy(modpackFile = target.absolutePath)
+                    org.astralorg.dayzmc.data.atomicWrite(File(dir, "instance.json"), instanceJsonText(stored))
+                    dir
+                }
             }
+            creating = false
             if (result.isSuccess) {
                 createOpen = false
                 status = "Installed modpack: $name"
@@ -424,34 +450,42 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
 
     /** submit_import: discover_external_instances through DocumentFile, then register. */
     fun submitImport() {
+        if (importing) return
         if (importTrees.isEmpty()) {
             status = "Add a launcher path first."
             statusError = true
             return
         }
+        importing = true
         scope.launch {
-            val imported = ArrayList<File>()
-            for (tree in importTrees) {
-                val root = DocumentFile.fromTreeUri(ctx, tree) ?: continue
-                val instancesDir = root.findFile("instances")
-                val hasInstancesDir = instancesDir?.isDirectory == true
-                val scanRoot = if (hasInstancesDir) instancesDir!! else root
-                val found = scanRoot.listFiles().filter { p ->
-                    p.isDirectory && (
-                        p.findFile("minecraft")?.isDirectory == true ||
-                            p.findFile("mmc-pack.json") != null ||
-                            p.findFile("instance.cfg") != null ||
-                            p.findFile("instance.json") != null ||
-                            hasInstancesDir
-                        )
+            // perf/4 port: the DocumentFile scan is slow SAF I/O; move it off
+            // the main thread and batch the status update at the end.
+            val imported = withContext(Dispatchers.IO) {
+                val found = ArrayList<File>()
+                for (tree in importTrees) {
+                    val root = DocumentFile.fromTreeUri(ctx, tree) ?: continue
+                    val instancesDir = root.findFile("instances")
+                    val hasInstancesDir = instancesDir?.isDirectory == true
+                    val scanRoot = if (hasInstancesDir) instancesDir!! else root
+                    val hits = scanRoot.listFiles().filter { p ->
+                        p.isDirectory && (
+                            p.findFile("minecraft")?.isDirectory == true ||
+                                p.findFile("mmc-pack.json") != null ||
+                                p.findFile("instance.cfg") != null ||
+                                p.findFile("instance.json") != null ||
+                                hasInstancesDir
+                            )
+                    }
+                    val candidates = hits.ifEmpty { listOf(root) }
+                    for (candidate in candidates) {
+                        val cfg = InstanceConfig.newJava(candidate.name ?: "Imported instance", "Vanilla", "Unknown", "Stable", 0)
+                            .copy(importedFrom = candidate.uri.toString())
+                        runCatching { createJavaInstance(ctx, cfg) }.getOrNull()?.let { found.add(it) }
+                    }
                 }
-                val candidates = found.ifEmpty { listOf(root) }
-                for (candidate in candidates) {
-                    val cfg = InstanceConfig.newJava(candidate.name ?: "Imported instance", "Vanilla", "Unknown", "Stable", 0)
-                        .copy(importedFrom = candidate.uri.toString())
-                    runCatching { createJavaInstance(ctx, cfg) }.getOrNull()?.let { imported.add(it) }
-                }
+                found
             }
+            importing = false
             importTrees.clear()
             status = "Imported ${imported.size} instance(s)."
             statusError = false

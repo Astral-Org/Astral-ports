@@ -250,7 +250,12 @@ private fun CustomInstanceDialog(state: JavaClientState, onPickIcon: () -> Unit)
                 state.status?.let { StatusLine(it, state.statusError) }
             }
         },
-        confirmButton = { TextButton(onClick = { state.submitCustomInstance() }) { Text("Create instance") } },
+        confirmButton = {
+            TextButton(
+                onClick = { state.submitCustomInstance() },
+                enabled = !state.creating,
+            ) { Text(if (state.creating) "Creating…" else "Create instance") }
+        },
         dismissButton = { TextButton(onClick = { state.closeCreateDialog() }) { Text("Cancel") } },
     )
 }
@@ -398,7 +403,12 @@ private fun ImportDialog(state: JavaClientState, onPickTree: () -> Unit) {
                 state.status?.let { StatusLine(it, state.statusError) }
             }
         },
-        confirmButton = { TextButton(onClick = { state.submitImport() }, enabled = state.importTrees.isNotEmpty()) { Text("Import") } },
+        confirmButton = {
+            TextButton(
+                onClick = { state.submitImport() },
+                enabled = state.importTrees.isNotEmpty() && !state.importing,
+            ) { Text(if (state.importing) "Importing…" else "Import") }
+        },
         dismissButton = { TextButton(onClick = { state.closeImportDialog() }) { Text("Cancel") } },
     )
 }

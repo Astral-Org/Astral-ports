@@ -129,6 +129,10 @@ enum class FetchJob(val errorLabel: String) {
 
 object Catalog {
 
+    // perf/3 port: the icons dir is created once per process instead of on
+    // every iconCachePath call (which used to be a mkdir syscall per lookup).
+    private var iconsDirEnsured = false
+
     // ─── Parsing ──────────────────────────────────────────────────────────
 
     private fun JsonObject.str(key: String): String =
@@ -254,7 +258,12 @@ object Catalog {
 
     /** Deterministic cache path for a remote project icon URL. */
     fun iconCachePath(ctx: Context, url: String): File {
-        val dir = iconsCacheDir(ctx).apply { mkdirs() }
+        val dir = iconsCacheDir(ctx).also {
+            if (!iconsDirEnsured) {
+                it.mkdirs()
+                iconsDirEnsured = true
+            }
+        }
         val hash = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
             .joinToString("") { "%02x".format(it) }.substring(0, 16)
         val ext = url.substringBefore('?').substringAfterLast('.', "").lowercase()

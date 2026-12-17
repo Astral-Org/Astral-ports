@@ -323,12 +323,17 @@ private fun RemoteIcon(state: JavaClientState, url: String?) {
     val ctx = LocalContext.current
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, url) {
         if (url == null) return@produceState
-        val file = Catalog.cachedIconPathIfExists(ctx, url) ?: runCatching { Catalog.downloadIcon(ctx, url) }.getOrNull()
-        file?.let { f ->
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.absolutePath, bounds)
-            val opts = BitmapFactory.Options().apply { inSampleSize = (bounds.outWidth / 96).coerceAtLeast(1) }
-            value = BitmapFactory.decodeFile(f.absolutePath, opts)
+        // perf/3+4 port: the cache check, download and bitmap decode all ran
+        // on the composition (main) thread; move them to Dispatchers.IO.
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val file = Catalog.cachedIconPathIfExists(ctx, url)
+                ?: runCatching { Catalog.downloadIcon(ctx, url) }.getOrNull()
+            file?.let { f ->
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                val opts = BitmapFactory.Options().apply { inSampleSize = (bounds.outWidth / 96).coerceAtLeast(1) }
+                BitmapFactory.decodeFile(f.absolutePath, opts)
+            }
         }
     }
     val bmp = bitmap
