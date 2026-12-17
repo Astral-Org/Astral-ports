@@ -53,6 +53,9 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal
           rustup default 1.99.1
           rustup target add aarch64-linux-android
+          # cargo-horizon-mod wasm-std builds the wasm standard library from
+          # the toolchain's source distribution.
+          rustup component add rust-src
           rustc --version
 
       - name: Install cargo-ndk
