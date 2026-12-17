@@ -160,6 +160,10 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
     var discoverSort by mutableIntStateOf(0)
     var discoverView by mutableIntStateOf(20)
     var discoverQuery by mutableStateOf("")
+    /** perf/1 port: the query the list + search actually filter with
+     *  (debounced; updated from DiscoverPage's snapshotFlow collector). */
+    var discoverDebouncedQuery by mutableStateOf("")
+        private set
 
     val discoverKind: CatalogKind?
         get() = when (discoverTab) { 0 -> CatalogKind.Modpack; 1 -> CatalogKind.Mod; else -> null }
@@ -171,10 +175,12 @@ class JavaClientState(val ctx: Context, private val scope: CoroutineScope) {
             else -> "Discover ${DISCOVER_TABS[discoverTab].lowercase()}"
         }
 
-    /** ensure_discover_items: filter by query, sort, truncate to the view count. */
+    /** ensure_discover_items: filter by query, sort, truncate to the view count.
+     *  perf/1 port: filters on the debounced query, and DiscoverPage remembers
+     *  the result so this runs per input change, not per frame. */
     fun discoverItems(): Pair<List<CatalogItem>, Int> {
         val kind = discoverKind ?: return emptyList<CatalogItem>() to 0
-        val needle = discoverQuery.trim().lowercase()
+        val needle = discoverDebouncedQuery.trim().lowercase()
         val items = catalog.items(discoverSource, kind).filter { needle.isEmpty() || it.matches(needle) }.toMutableList()
         when (discoverSort) {
             0 -> items.sortByDescending { it.downloads }

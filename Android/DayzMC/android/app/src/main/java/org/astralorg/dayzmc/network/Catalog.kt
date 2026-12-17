@@ -107,11 +107,15 @@ class CatalogCache {
     fun allProjects(): List<CatalogItem> =
         modrinthModpacks + modrinthMods + curseforgeModpacks + curseforgeMods
 
+    /** search_all (desktop perf/2 port): capped to the top 8 by downloads.
+     *  Kotlin lists already hold references, so from the desktop's fix only
+     *  the cap remains; callers previously did .take(8) per recomposition. */
     fun searchAll(query: String): List<CatalogItem> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return emptyList()
         return allProjects().filter { it.matches(needle) }
             .sortedWith(compareByDescending<CatalogItem> { it.downloads }.thenBy { it.title })
+            .take(8)
     }
 }
 
